@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Location Detective</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+/* Layout: control panel on the left, map filling the rest; stacks map-first on phones.
+   Single light theme on purpose, to sit with the light map tiles. */
+:root {
+  color-scheme: light;
+  --bg: #f3f5f8;
+  --panel: #ffffff;
+  --ink: #1b1f24;
+  --muted: #59636f;
+  --line: #dbe0e6;
+  --accent: #1d5bb8;
+  --night: #257de0;    /* categorical slot 1 */
+  --day: #f47230;      /* categorical slot 2 */
+  --evening: #00b894;  /* categorical slot 3 */
+  --reveal: #b0263a;
+  --font-text: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-data: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--ink);
+  font: 15px/1.5 var(--font-text);
+  display: grid; grid-template-rows: auto 1fr;
+}
+header {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px;
+  padding: 12px max(16px, env(safe-area-inset-right, 0px)) 12px max(16px, env(safe-area-inset-left, 0px));
+  background: var(--panel); border-bottom: 1px solid var(--line);
+}
+header h1 { font-size: 20px; margin: 0; font-weight: 600; }
+header .id { font: 13px var(--font-data); color: var(--muted); }
+main { display: grid; grid-template-columns: minmax(280px, 340px) 1fr; min-height: 0; }
+#panel {
+  overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line);
+  padding: 16px; display: flex; flex-direction: column; gap: 20px; min-width: 0;
+}
+#map { min-height: 0; background: #e8ebef; }
+#map.faded .leaflet-tile-pane { filter: grayscale(1) brightness(1.08) contrast(0.85); opacity: 0.85; }
+section h2 {
+  font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em;
+  color: var(--muted); margin: 0 0 8px; font-weight: 600;
+}
+p { margin: 0 0 8px; }
+.small { font-size: 13px; color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  font: 500 13px var(--font-text);
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+  border-radius: 999px; padding: 4px 10px; cursor: pointer;
+}
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.count { font: 13px var(--font-data); color: var(--muted); margin-top: 8px; }
+.legend { display: grid; gap: 4px; font-size: 13px; margin-top: 8px; }
+.legend span.dot {
+  display: inline-block; width: 12px; height: 12px; border-radius: 50%;
+  border: 1.5px solid #1b1f24; vertical-align: -1px; margin-right: 6px;
+}
+ol.questions { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+button.btn {
+  font: 14px var(--font-text); border-radius: 6px; padding: 6px 10px; cursor: pointer;
+  background: var(--reveal); color: #fff; border: 1px solid var(--reveal);
+}
+#answers { border-left: 3px solid var(--reveal); padding-left: 12px; margin-top: 10px; }
+#answers h3 { font-size: 14px; margin: 10px 0 2px; }
+#answers p { font-size: 14px; }
+.leaflet-popup-content { font: 13px/1.45 var(--font-text); }
+.leaflet-popup-content .t { font: 500 13px var(--font-data); }
+.pin {
+  background: var(--reveal); color: #fff; font: 600 12px var(--font-text);
+  padding: 2px 7px; border-radius: 4px; white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(0,0,0,.35); transform: translate(-50%, -130%); display: inline-block;
+}
+@media (max-width: 760px) {
+  body { height: auto; }
+  main { grid-template-columns: 1fr; }
+  #map { height: 60vh; order: -1; }
+  #panel { border-right: 0; border-top: 1px solid var(--line); overflow: visible; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Location Detective</h1>
+  <span class="id" id="adid"></span>
+</header>
+<main>
+  <div id="panel">
+    <section>
+      <h2>The task</h2>
+      <p>This map shows one week of location data linked to a single advertising ID. Data like this is collected by apps on a phone and can be bought from data brokers. See how much you can work out about the person carrying the phone.</p>
+      <p class="small">The person is fictional, but the places are real. Click on a point to see when it was recorded, and to check the location on OpenStreetMap.</p>
+    </section>
+
+    <section>
+      <h2>Days</h2>
+      <div class="chips" id="days"></div>
+    </section>
+
+    <section>
+      <h2>Time of day</h2>
+      <div class="chips" id="times">
+        <button class="chip" type="button" data-band="all" aria-pressed="true">All</button>
+        <button class="chip" type="button" data-band="day" aria-pressed="false">Daytime</button>
+        <button class="chip" type="button" data-band="evening" aria-pressed="false">Evening</button>
+        <button class="chip" type="button" data-band="night" aria-pressed="false">Night</button>
+      </div>
+      <div class="legend" aria-label="Colour key">
+        <div><span class="dot" style="background:var(--day)"></span>Daytime (07:00–17:00)</div>
+        <div><span class="dot" style="background:var(--evening)"></span>Evening (17:00–22:00)</div>
+        <div><span class="dot" style="background:var(--night)"></span>Night (22:00–07:00)</div>
+      </div>
+      <p class="count" id="count" aria-live="polite"></p>
+      <label class="check"><input type="checkbox" id="fade" checked> Fade the background map</label>
+    </section>
+
+    <section>
+      <h2>Questions</h2>
+      <ol class="questions">
+        <li>Where does this person live?</li>
+        <li>What do they do during the week?</li>
+        <li>What could you work out about them that they might not want you to know?</li>
+        <li>What might you have got wrong?</li>
+      </ol>
+    </section>
+
+    <section id="teacher" hidden>
+      <h2>Answers</h2>
+      <button class="btn" type="button" id="reveal">Show answers</button>
+      <div id="answers" hidden></div>
+    </section>
+  </div>
+  <div id="map" class="faded" role="region" aria-label="Map of location data"></div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+const DATA = {"adId":"a3f9c2e1-7b4d-4e8a-9c61-2d5e8f0b7a14","apps":["com.example.weatherwise","com.example.busbuddy","com.example.puzzlepop","com.example.dealfinder"],"sources":["gps","wifi","cell"],"pings":[[1794788037,53.383807,-1.495625,49,1,0],[1794794101,53.383431,-1.495894,37,1,0],[1794803278,53.383922,-1.495415,40,1,0],[1794807219,53.383852,-1.495776,42,1,0],[1794815977,53.399812,-1.466749,9,0,1],[1794816226,53.40312,-1.460708,13,0,1],[1794817119,53.409748,-1.432934,8,0,1],[1794817208,53.410284,-1.430123,12,0,0],[1794817600,53.412959,-1.417624,9,0,1],[1794817700,53.413614,-1.414427,11,0,1],[1794819379,53.414121,-1.411594,50,1,1],[1794825743,53.41421,-1.411684,37,1,0],[1794829603,53.414191,-1.411095,34,1,0],[1794830355,53.414182,-1.411582,41,1,1],[1794831969,53.414312,-1.411528,25,1,3],[1794835929,53.414125,-1.411135,51,1,3],[1794836177,53.414278,-1.411682,46,1,3],[1794844384,53.414347,-1.411114,34,1,1],[1794844628,53.414307,-1.411338,31,1,0],[1794846714,53.41424,-1.411272,18,1,2],[1794850059,53.414218,-1.41142,42,1,0],[1794852355,53.388588,-1.477427,11,0,1],[1794854778,53.383544,-1.495994,18,1,2],[1794856997,53.383552,-1.495734,31,1,0],[1794857010,53.383778,-1.495503,51,1,0],[1794858331,53.386274,-1.49812,759,2,0],[1794858447,53.383619,-1.49578,38,1,1],[1794858959,53.383652,-1.495884,39,1,0],[1794859154,53.383672,-1.496068,17,1,0],[1794860419,53.383641,-1.495712,43,1,1],[1794861804,53.384102,-1.495423,53,1,0],[1794862303,53.383782,-1.495878,18,1,0],[1794862923,53.383737,-1.496043,32,1,1],[1794863038,53.383338,-1.495559,47,1,0],[1794865803,53.383887,-1.496286,41,1,3],[1794866801,53.383852,-1.49568,29,1,2],[1794867497,53.383625,-1.496236,44,1,0],[1794867811,53.38379,-1.49566,37,1,3],[1794867980,53.383583,-1.495874,45,1,2],[1794868616,53.383895,-1.495917,48,1,0],[1794868675,53.383479,-1.49577,51,1,0],[1794868766,53.381488,-1.497427,411,2,3],[1794869154,53.383511,-1.496066,39,1,3],[1794869496,53.383672,-1.495322,34,1,2],[1794871274,53.384075,-1.496563,52,1,0],[1794871670,53.383745,-1.495463,32,1,0],[1794871978,53.383963,-1.495401,47,1,0],[1794888995,53.383631,-1.49586,37,1,0],[1794896250,53.383756,-1.495435,41,1,0],[1794899154,53.383749,-1.495951,25,1,0],[1794903164,53.40511,-1.441858,8,0,1],[1794903397,53.407231,-1.43502,7,0,1],[1794906132,53.414283,-1.411615,53,1,2],[1794909503,53.414337,-1.410441,41,1,1],[1794917934,53.414087,-1.410572,49,1,0],[1794926903,53.414212,-1.41122,24,1,0],[1794927970,53.414347,-1.411784,37,1,2],[1794928470,53.414156,-1.410993,21,1,2],[1794932795,53.414232,-1.411395,47,1,0],[1794935946,53.4143,-1.411235,45,1,0],[1794937212,53.406904,-1.429935,8,0,1],[1794937335,53.4054,-1.433792,5,0,1],[1794937366,53.405088,-1.434684,12,0,1],[1794937684,53.401207,-1.444447,6,0,1],[1794938155,53.395745,-1.458937,12,0,0],[1794938678,53.390371,-1.475829,9,0,1],[1794940228,53.385185,-1.498097,637,2,0],[1794941075,53.38376,-1.496666,54,1,2],[1794941507,53.384041,-1.496225,41,1,0],[1794942166,53.383781,-1.496243,42,1,0],[1794943524,53.383954,-1.496003,35,1,0],[1794943878,53.3836,-1.495551,28,1,3],[1794944343,53.384031,-1.495735,47,1,0],[1794945735,53.383795,-1.495987,47,1,2],[1794946698,53.383625,-1.495749,26,1,3],[1794947227,53.384192,-1.495756,40,1,2],[1794947345,53.38373,-1.495879,33,1,2],[1794948354,53.383519,-1.495221,42,1,3],[1794951101,53.383861,-1.495772,37,1,0],[1794953407,53.383693,-1.495919,15,1,0],[1794954338,53.383777,-1.496556,46,1,0],[1794954372,53.383655,-1.495765,20,1,0],[1794954583,53.383677,-1.49589,26,1,2],[1794955280,53.384781,-1.496822,386,2,1],[1794956119,53.383632,-1.496132,27,1,2],[1794956856,53.383748,-1.495945,26,1,0],[1794958048,53.383521,-1.495327,55,1,0],[1794958424,53.384077,-1.495857,39,1,0],[1794960246,53.391454,-1.49615,1028,2,0],[1794973897,53.383727,-1.495876,17,1,0],[1794982347,53.383936,-1.495955,46,1,0],[1794982975,53.383816,-1.495916,28,1,0],[1794984294,53.383951,-1.495855,22,1,0],[1794987947,53.387362,-1.486085,10,0,1],[1794988458,53.392573,-1.471783,9,0,1],[1794989047,53.39871,-1.455237,7,0,1],[1794989605,53.404313,-1.439386,10,0,1],[1794993167,53.414371,-1.410759,42,1,3],[1794993641,53.414442,-1.411489,37,1,0],[1794993773,53.414215,-1.411417,21,1,2],[1794993844,53.414261,-1.41154,30,1,2],[1794994248,53.414306,-1.411261,44,1,0],[1794996365,53.414659,-1.411327,48,1,0],[1794996874,53.414411,-1.411716,32,1,0],[1794997485,53.414575,-1.411001,24,1,0],[1794998805,53.414246,-1.41085,43,1,0],[1795005898,53.414217,-1.411116,19,1,0],[1795006095,53.414392,-1.411199,40,1,2],[1795006598,53.414424,-1.410231,54,1,2],[1795012477,53.414312,-1.411318,26,1,1],[1795017705,53.41451,-1.411001,35,1,2],[1795023675,53.406405,-1.430064,13,0,1],[1795024500,53.396826,-1.452861,7,0,1],[1795024574,53.395941,-1.454905,4,0,2],[1795024926,53.391632,-1.464421,10,0,1],[1795026103,53.378386,-1.493305,19,1,3],[1795027098,53.378709,-1.492646,39,1,3],[1795028008,53.378691,-1.493438,34,1,2],[1795028376,53.378524,-1.493573,49,1,2],[1795028791,53.378293,-1.493481,39,1,0],[1795030220,53.378554,-1.493247,5,0,0],[1795030559,53.380545,-1.494088,4,0,3],[1795030638,53.381035,-1.494218,6,0,0],[1795030708,53.381444,-1.494485,14,0,0],[1795030891,53.382492,-1.495086,9,0,0],[1795031321,53.383539,-1.496539,47,1,2],[1795031354,53.383274,-1.496106,54,1,1],[1795033800,53.383644,-1.49529,51,1,3],[1795033843,53.383734,-1.495843,41,1,2],[1795033884,53.383616,-1.495888,18,1,2],[1795034538,53.38376,-1.495605,35,1,1],[1795035099,53.383732,-1.495874,16,1,2],[1795035276,53.383707,-1.496091,37,1,0],[1795036211,53.383828,-1.495967,19,1,0],[1795038747,53.383501,-1.495662,46,1,2],[1795039792,53.383718,-1.495825,35,1,0],[1795042830,53.383642,-1.496098,32,1,0],[1795043226,53.383608,-1.495962,39,1,0],[1795043652,53.383548,-1.495975,27,1,0],[1795044404,53.383686,-1.49559,36,1,0],[1795045604,53.383908,-1.495821,39,1,0],[1795052569,53.383799,-1.495695,20,1,0],[1795055028,53.383793,-1.495876,33,1,0],[1795074050,53.384159,-1.494368,7,0,0],[1795075019,53.393665,-1.466642,7,0,1],[1795075042,53.393785,-1.466021,11,0,1],[1795076498,53.408971,-1.425177,6,0,1],[1795078204,53.414214,-1.411824,27,1,2],[1795079229,53.414298,-1.411351,25,1,2],[1795079751,53.414224,-1.41153,32,1,0],[1795081400,53.414337,-1.41103,27,1,0],[1795082249,53.414081,-1.411648,54,1,3],[1795089272,53.414241,-1.410941,42,1,3],[1795090309,53.414354,-1.411467,24,1,2],[1795096076,53.414225,-1.411622,47,1,3],[1795100882,53.417143,-1.408863,513,2,1],[1795104920,53.414308,-1.41123,23,1,0],[1795105508,53.41388,-1.411914,39,1,2],[1795106800,53.414348,-1.411183,51,1,0],[1795107192,53.414397,-1.411092,19,1,3],[1795109133,53.414413,-1.411109,39,1,0],[1795109475,53.413265,-1.413613,12,0,1],[1795110308,53.401121,-1.436853,14,0,1],[1795111299,53.390246,-1.468186,8,0,1],[1795111696,53.386969,-1.481877,6,0,0],[1795113487,53.383575,-1.495833,30,1,2],[1795113830,53.38308,-1.492502,13,0,2],[1795113950,53.382605,-1.490709,4,0,0],[1795114755,53.379557,-1.479154,6,0,0],[1795118076,53.379326,-1.478487,27,1,3],[1795122209,53.379309,-1.478333,28,1,2],[1795124553,53.379443,-1.47868,33,1,0],[1795131683,53.382057,-1.488386,10,0,0],[1795131942,53.382893,-1.492131,9,0,2],[1795157317,53.383819,-1.495849,28,1,0],[1795160401,53.383761,-1.495768,5,0,3],[1795160960,53.390365,-1.481118,10,0,1],[1795161042,53.39135,-1.478749,5,0,0],[1795161683,53.399037,-1.46178,8,0,1],[1795161700,53.399156,-1.461362,7,0,0],[1795164685,53.41429,-1.411117,41,1,0],[1795164805,53.414134,-1.411166,38,1,2],[1795168488,53.414089,-1.411194,46,1,0],[1795171724,53.414444,-1.411417,21,1,2],[1795171800,53.41437,-1.411076,34,1,0],[1795184234,53.41443,-1.411337,42,1,0],[1795184467,53.414264,-1.411516,19,1,1],[1795185493,53.414394,-1.411185,21,1,2],[1795186680,53.414539,-1.411144,34,1,3],[1795188221,53.4142,-1.411472,39,1,3],[1795190055,53.414219,-1.410982,29,1,1],[1795195918,53.412484,-1.414416,13,0,1],[1795196013,53.411104,-1.417101,12,0,1],[1795199589,53.383953,-1.495943,52,1,3],[1795200545,53.383707,-1.495758,15,1,2],[1795200890,53.383399,-1.495511,54,1,1],[1795201750,53.383595,-1.496215,49,1,2],[1795202804,53.383624,-1.49569,41,1,3],[1795203533,53.383629,-1.496419,47,1,2],[1795205494,53.383693,-1.495763,32,1,2],[1795206070,53.383944,-1.495423,34,1,3],[1795208911,53.383787,-1.495817,25,1,3],[1795209466,53.383603,-1.495847,20,1,0],[1795209916,53.383451,-1.495648,41,1,0],[1795210247,53.383772,-1.496071,32,1,0],[1795210672,53.383673,-1.496067,24,1,2],[1795213515,53.383515,-1.495911,28,1,2],[1795215242,53.383774,-1.495798,19,1,0],[1795215416,53.383815,-1.495903,24,1,3],[1795215455,53.383581,-1.495585,53,1,0],[1795215498,53.384035,-1.496162,46,1,2],[1795217474,53.383762,-1.495985,45,1,0],[1795235885,53.383656,-1.495944,24,1,0],[1795243395,53.383727,-1.496051,26,1,0],[1795248209,53.383607,-1.495817,45,1,2],[1795248757,53.383547,-1.496138,54,1,2],[1795248765,53.383563,-1.495557,18,1,0],[1795249171,53.383716,-1.495815,16,1,3],[1795249804,53.38358,-1.496164,45,1,3],[1795249847,53.38399,-1.496026,23,1,1],[1795251126,53.383776,-1.496032,19,1,3],[1795253592,53.383718,-1.49582,25,1,0],[1795254237,53.383813,-1.495898,17,1,0],[1795254244,53.383727,-1.495905,23,1,0],[1795254337,53.383592,-1.496146,22,1,0],[1795260070,53.383586,-1.495898,17,1,2],[1795261854,53.383783,-1.49591,16,1,2],[1795262645,53.38368,-1.495798,23,1,3],[1795262835,53.383691,-1.495282,49,1,0],[1795263324,53.383935,-1.495507,50,1,3],[1795264147,53.383548,-1.495296,54,1,1],[1795264522,53.383792,-1.495474,51,1,3],[1795266044,53.383527,-1.495764,35,1,3],[1795267556,53.383698,-1.495908,23,1,0],[1795268102,53.38361,-1.495915,42,1,0],[1795269618,53.383554,-1.495735,31,1,0],[1795269641,53.383708,-1.495785,39,1,2],[1795270771,53.383806,-1.495728,44,1,2],[1795270902,53.383773,-1.496324,24,1,2],[1795271935,53.383731,-1.495726,43,1,3],[1795272050,53.383703,-1.495877,39,1,0],[1795272166,53.383746,-1.495762,17,1,2],[1795272544,53.383592,-1.495597,39,1,3],[1795276476,53.383217,-1.495542,53,1,0],[1795276506,53.383644,-1.495747,19,1,0],[1795276594,53.383726,-1.495777,29,1,0],[1795276810,53.383579,-1.496243,45,1,0],[1795277081,53.383776,-1.495976,27,1,0],[1795277142,53.383934,-1.495435,45,1,3],[1795277191,53.38372,-1.495981,50,1,2],[1795279070,53.383997,-1.495351,53,1,3],[1795279301,53.383777,-1.495904,18,1,2],[1795280032,53.383567,-1.495802,37,1,0],[1795280472,53.383659,-1.495637,52,1,0],[1795280625,53.383825,-1.496008,21,1,0],[1795281308,53.38341,-1.495593,41,1,3],[1795281615,53.383827,-1.495663,49,1,1],[1795282818,53.383545,-1.495746,24,1,3],[1795282944,53.383592,-1.495756,24,1,2],[1795283371,53.383464,-1.49573,51,1,0],[1795283678,53.388084,-1.491889,574,2,1],[1795284032,53.383592,-1.495828,25,1,3],[1795284098,53.383563,-1.4955,40,1,1],[1795284610,53.382924,-1.492081,12,0,0],[1795284765,53.382608,-1.49038,11,0,0],[1795285848,53.379483,-1.478609,29,1,0],[1795288668,53.379597,-1.478397,42,1,1],[1795289189,53.379497,-1.478839,52,1,0],[1795293288,53.37944,-1.478592,17,1,0],[1795296776,53.379188,-1.478416,52,1,2],[1795296795,53.379342,-1.478363,35,1,0],[1795298413,53.379614,-1.478406,37,1,3],[1795302239,53.379333,-1.478775,22,1,0],[1795315154,53.383671,-1.495984,16,1,0],[1795319726,53.381247,-1.494132,981,2,0],[1795319809,53.383281,-1.495585,40,1,0],[1795320841,53.383713,-1.49593,22,1,0],[1795328830,53.383754,-1.495843,26,1,0],[1795332983,53.383604,-1.495773,32,1,0],[1795333235,53.383788,-1.496156,34,1,0],[1795333339,53.383399,-1.495409,53,1,0],[1795333969,53.383792,-1.496008,54,1,0],[1795334173,53.383738,-1.495641,39,1,0],[1795334320,53.383804,-1.496105,31,1,3],[1795334517,53.383882,-1.49572,24,1,0],[1795335417,53.383738,-1.495878,35,1,3],[1795335563,53.383803,-1.495724,40,1,1],[1795335766,53.383678,-1.495959,28,1,0],[1795337057,53.383808,-1.496177,28,1,2],[1795339484,53.383691,-1.495807,15,1,0],[1795341319,53.383715,-1.495456,8,0,0],[1795342126,53.382737,-1.477724,4,0,0],[1795344616,53.383026,-1.469427,19,1,2],[1795346126,53.382936,-1.470012,42,1,3],[1795348463,53.382133,-1.479356,12,0,3],[1795348472,53.382121,-1.479471,10,0,2],[1795351914,53.383756,-1.495737,18,1,1],[1795353134,53.383763,-1.49576,40,1,2],[1795353524,53.383492,-1.495555,45,1,3],[1795355279,53.381649,-1.494206,12,0,2],[1795355451,53.380989,-1.493724,7,0,0],[1795355740,53.379715,-1.49354,8,0,0],[1795355977,53.378507,-1.493253,5,0,2],[1795355984,53.37847,-1.493384,14,0,0],[1795356314,53.378544,-1.492994,47,1,1],[1795356595,53.378371,-1.493567,18,1,2],[1795356813,53.378559,-1.493143,31,1,0],[1795357193,53.378289,-1.493337,21,1,1],[1795357286,53.378465,-1.492984,23,1,3],[1795359130,53.378478,-1.49322,16,1,0],[1795359936,53.378518,-1.493487,36,1,1],[1795360202,53.378493,-1.492895,43,1,0],[1795362032,53.382134,-1.495369,13,0,0],[1795362187,53.383005,-1.495662,6,0,0],[1795362764,53.383352,-1.495914,35,1,0],[1795363283,53.383682,-1.49563,35,1,0],[1795363599,53.383685,-1.495471,21,1,0],[1795365224,53.383695,-1.495556,20,1,0],[1795365377,53.383389,-1.495791,40,1,0],[1795365437,53.383717,-1.496041,36,1,2],[1795368380,53.38365,-1.495991,20,1,3],[1795368761,53.383722,-1.495608,31,1,3],[1795369071,53.383374,-1.495921,51,1,2],[1795370169,53.383776,-1.495559,31,1,1],[1795370541,53.383905,-1.495859,51,1,1],[1795370604,53.383643,-1.495585,36,1,0],[1795372152,53.383737,-1.495765,18,1,0],[1795372202,53.383748,-1.495534,33,1,1],[1795372811,53.38389,-1.49602,55,1,1],[1795372893,53.384042,-1.496466,53,1,0],[1795373744,53.383962,-1.495673,55,1,3],[1795375595,53.383697,-1.495561,46,1,0],[1795375710,53.383626,-1.495964,23,1,0],[1795376299,53.383784,-1.49588,43,1,3],[1795376495,53.383619,-1.49583,22,1,3],[1795379051,53.38372,-1.496024,51,1,0],[1795379585,53.383726,-1.495572,50,1,0],[1795380945,53.384059,-1.496062,36,1,3],[1795382540,53.38398,-1.49568,48,1,3],[1795383185,53.383826,-1.495577,52,1,2],[1795383551,53.383664,-1.495713,50,1,2],[1795386122,53.383681,-1.495874,22,1,0],[1795387185,53.38342,-1.495963,47,1,0],[1795389168,53.383421,-1.495716,42,1,0],[1795389346,53.383711,-1.49546,40,1,0],[1795389746,53.383785,-1.495523,39,1,0],[1795389815,53.383656,-1.496207,29,1,0],[1795390209,53.383769,-1.495884,32,1,0]]};
+const ANSWERS_B64 = "eyJwZXJzb25hIjogIlNhbSAoYSBmaWN0aW9uYWwgcGVyc29uKSBsaXZlcyBvbiBDcm9va2VzbW9vciBSb2FkIGFuZCB3b3JrcyBpbiBhIHNob3AgYXQgTWVhZG93aGFsbCBkdXJpbmcgdGhlIHdlZWsuIFRoZXkgYWxzbyB3b3JrIHR3byBldmVuaW5nIHNoaWZ0cyBhIHdlZWsgaW4gYSBiYXIgb24gRGl2aXNpb24gU3RyZWV0LiBUaGVpciBmYXRoZXIgaXMgaW4gdGhlIFJveWFsIEhhbGxhbXNoaXJlIEhvc3BpdGFsLCBhbmQgU2FtIHZpc2l0cyBoaW0gdHdpY2UgYSB3ZWVrLiBTYW0gZ29lcyB0byB0aGUgU3VuZGF5IG1vcm5pbmcgc2VydmljZSBhdCB0aGUgQ2F0aGVkcmFsLiIsICJwbGFjZXMiOiBbeyJwbGFjZSI6ICJob21lIiwgImxhYmVsIjogIkhvbWUiLCAidGV4dCI6ICJUaGUgcGhvbmUgaXMgaGVyZSBldmVyeSBuaWdodC4gV2hlcmUgYSBwaG9uZSBzcGVuZHMgdGhlIG5pZ2h0IGlzIHVzdWFsbHkgdGhlIGVhc2llc3Qgd2F5IHRvIGlkZW50aWZ5IHNvbWVvbmUncyBob21lLiIsICJsYXQiOiA1My4zODM3MTIsICJsb24iOiAtMS40OTU4MzYsICJuYW1lIjogIkhvbWUsIENyb29rZXNtb29yIFJvYWQifSwgeyJwbGFjZSI6ICJ3b3JrIiwgImxhYmVsIjogIldvcmsiLCAidGV4dCI6ICJXZWVrZGF5cywgMDg6MzAgdG8gMTc6MzAuIFRoZXJlIGFyZSBmZXdlciBwb2ludHMgZHVyaW5nIHRoZSBkYXkgYmVjYXVzZSB0aGUgcGhvbmUgaXMgbW9zdGx5IGluIGEgbG9ja2VyLiIsICJsYXQiOiA1My40MTQzLCAibG9uIjogLTEuNDExMywgIm5hbWUiOiAiTWVhZG93aGFsbCBzaG9wcGluZyBjZW50cmUifSwgeyJwbGFjZSI6ICJiYXIiLCAibGFiZWwiOiAiQmFyIGpvYiAobWlzbGVhZGluZykiLCAidGV4dCI6ICJUaHVyc2RheSBhbmQgU2F0dXJkYXkgZXZlbmluZ3MuIFRoaXMgY291bGQgZWFzaWx5IGJlIHJlYWQgYXMgbmlnaHRzIG91dCwgYnV0IFNhbSBpcyB3b3JraW5nLiBBZ2FpbiwgdGhlcmUgYXJlIHZlcnkgZmV3IHBvaW50cyB3aGlsZSBTYW0gaXMgb24gc2hpZnQuIiwgImxhdCI6IDUzLjM3OTM5MywgImxvbiI6IC0xLjQ3ODU5NSwgIm5hbWUiOiAiQmFyIG9uIERpdmlzaW9uIFN0cmVldCJ9LCB7InBsYWNlIjogImhvc3BpdGFsIiwgImxhYmVsIjogIlZpc2l0aW5nIGEgcmVsYXRpdmUgKG1pc2xlYWRpbmcpIiwgInRleHQiOiAiV2VkbmVzZGF5IGV2ZW5pbmcgYW5kIFN1bmRheSBhZnRlcm5vb24uIEl0IHdvdWxkIGJlIGVhc3kgdG8gaW5mZXIgdGhhdCBTYW0gaXMgaWxsLCB3aGljaCB3b3VsZCBjb3VudCBhcyBoZWFsdGggZGF0YSAoYSBzcGVjaWFsIGNhdGVnb3J5IHVuZGVyIFVLIEdEUFIpLiBJbiBmYWN0LCBTYW0gaXMgdmlzaXRpbmcgdGhlaXIgZmF0aGVyLiIsICJsYXQiOiA1My4zNzg0LCAibG9uIjogLTEuNDkzMiwgIm5hbWUiOiAiUm95YWwgSGFsbGFtc2hpcmUgSG9zcGl0YWwifSwgeyJwbGFjZSI6ICJjYXRoZWRyYWwiLCAibGFiZWwiOiAiU3VuZGF5IHNlcnZpY2UiLCAidGV4dCI6ICJTdW5kYXkgbW9ybmluZywgd2l0aCB0aGUgcGhvbmUgb24gc2lsZW50LiBUaGlzIGlzIGEgY29ycmVjdCBpbmZlcmVuY2UgYWJvdXQgcmVsaWdpb24sIHdoaWNoIGlzIGFsc28gYSBzcGVjaWFsIGNhdGVnb3J5IHVuZGVyIFVLIEdEUFIuIEhvd2V2ZXIsIHRoZSBkYXRhIGFsb25lIGNvdWxkIG5vdCBkaXN0aW5ndWlzaCB0aGlzIGZyb20gYSB0b3VyaXN0IHZpc2l0LiIsICJsYXQiOiA1My4zODMwNTYsICJsb24iOiAtMS40Njk0NDQsICJuYW1lIjogIlNoZWZmaWVsZCBDYXRoZWRyYWwifV19";
+
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const css = getComputedStyle(document.documentElement);
+const COLOUR = {
+  night: css.getPropertyValue("--night").trim(),
+  day: css.getPropertyValue("--day").trim(),
+  evening: css.getPropertyValue("--evening").trim(),
+};
+
+// Data is in UTC; the UK is on GMT in November, so UTC is local time.
+const pings = DATA.pings.map(([ts, lat, lon]) => {
+  const d = new Date(ts * 1000);
+  return { d, lat, lon, dow: (d.getUTCDay() + 6) % 7, hour: d.getUTCHours() + d.getUTCMinutes() / 60 };
+});
+function band(h) {
+  if (h >= 22 || h < 7) return "night";
+  if (h < 17) return "day";
+  return "evening";
+}
+const pad = n => String(n).padStart(2, "0");
+const fmt = d => `${DAYS[(d.getUTCDay() + 6) % 7]} ${d.getUTCDate()} Nov, ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+
+document.getElementById("adid").textContent = "Advertising ID " + DATA.adId;
+
+// ---- Map: basemaps that need no API key ----
+const map = L.map("map", { preferCanvas: true });
+const osmAttr = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: osmAttr }).addTo(map);
+const osmHot = L.tileLayer("https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png", {
+  maxZoom: 19, subdomains: "abc",
+  attribution: osmAttr + ', tiles by <a href="https://www.hotosm.org/">Humanitarian OpenStreetMap Team</a>, hosted by <a href="https://openstreetmap.fr/">OpenStreetMap France</a>',
+});
+const satellite = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 19, attribution: "Tiles &copy; Esri, Maxar, Earthstar Geographics, and the GIS User Community",
+});
+L.control.layers({ "OpenStreetMap": osm, "OpenStreetMap (Humanitarian style)": osmHot, "Satellite (Esri)": satellite },
+  null, { collapsed: false }).addTo(map);
+map.fitBounds(L.latLngBounds(pings.map(p => [p.lat, p.lon])), { padding: [24, 24] });
+const layer = L.layerGroup().addTo(map);
+
+// ---- Controls ----
+const state = { days: new Set([0, 1, 2, 3, 4, 5, 6]), band: "all" };
+const daysEl = document.getElementById("days");
+DAYS.forEach((name, i) => {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "chip"; b.textContent = name;
+  b.setAttribute("aria-pressed", "true");
+  b.addEventListener("click", () => {
+    state.days.has(i) ? state.days.delete(i) : state.days.add(i);
+    b.setAttribute("aria-pressed", String(state.days.has(i)));
+    render();
+  });
+  daysEl.appendChild(b);
+});
+document.querySelectorAll("#times .chip").forEach(b => b.addEventListener("click", () => {
+  state.band = b.dataset.band;
+  document.querySelectorAll("#times .chip").forEach(c => c.setAttribute("aria-pressed", String(c === b)));
+  render();
+}));
+const mapEl = document.getElementById("map");
+document.getElementById("fade").addEventListener("change", e => mapEl.classList.toggle("faded", e.target.checked));
+
+const countEl = document.getElementById("count");
+function render() {
+  layer.clearLayers();
+  const shown = pings.filter(p => state.days.has(p.dow) && (state.band === "all" || band(p.hour) === state.band));
+  for (const p of shown) {
+    const osmUrl = `https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lon}#map=19/${p.lat}/${p.lon}`;
+    L.circleMarker([p.lat, p.lon], { radius: 6, color: "#1b1f24", weight: 1.5, fillColor: COLOUR[band(p.hour)], fillOpacity: 0.95 })
+      .bindTooltip(fmt(p.d), { direction: "top", offset: [0, -6] })
+      .bindPopup(`<div class="t">${fmt(p.d)}</div><div style="margin-top:4px"><a href="${osmUrl}" target="_blank" rel="noopener">Check this location on OpenStreetMap</a></div>`)
+      .addTo(layer);
+  }
+  countEl.textContent = `Showing ${shown.length} of ${pings.length} points`;
+}
+
+// ---- Answers: add #teacher to the end of the address to show the button ----
+document.getElementById("teacher").hidden = location.hash !== "#teacher";
+window.addEventListener("hashchange", () => { document.getElementById("teacher").hidden = location.hash !== "#teacher"; });
+let revealLayer = null;
+const revealBtn = document.getElementById("reveal");
+const answersEl = document.getElementById("answers");
+revealBtn.addEventListener("click", () => {
+  if (revealLayer) {
+    const showing = map.hasLayer(revealLayer);
+    showing ? map.removeLayer(revealLayer) : revealLayer.addTo(map);
+    answersEl.hidden = showing;
+    revealBtn.textContent = showing ? "Show answers" : "Hide answers";
+    return;
+  }
+  const ans = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(ANSWERS_B64), c => c.charCodeAt(0))));
+  const esc = s => s.replace(/[&<>]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]));
+  revealLayer = L.layerGroup();
+  for (const pl of ans.places) {
+    const icon = L.divIcon({ className: "", html: `<span class="pin">${esc(pl.label)}</span>`, iconSize: [0, 0] });
+    L.marker([pl.lat, pl.lon], { icon, keyboard: false }).bindPopup(`<strong>${esc(pl.name)}</strong><br>${esc(pl.text)}`).addTo(revealLayer);
+  }
+  revealLayer.addTo(map);
+  answersEl.innerHTML = `<p>${esc(ans.persona)}</p>` +
+    ans.places.map(pl => `<h3>${esc(pl.label)}</h3><p>${esc(pl.text)}</p>`).join("");
+  answersEl.hidden = false;
+  revealBtn.textContent = "Hide answers";
+});
+
+render();
+</script>
+</body>
+</html>
